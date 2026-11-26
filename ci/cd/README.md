@@ -111,6 +111,25 @@ agent {
 
 再跑一次部署流程，`MODEL_VERSION` 填先前的版本。
 
+### 另一條路：staging 分支自動註冊現有模型
+
+`Jenkinsfile.staging` 不訓練，直接拿 repo 裡 `best/` 的模型：推送到 `staging` 分支，Jenkins 就自動執行。
+
+1. checkout 時一併拉 Git LFS，拿到真正的 `best.onnx`、`best.pt`。
+2. `scripts/register_model.py` 把 `info.json` 的指標、`detect/val/` 的圖表記到 MLflow，`best.onnx` 註冊成 `cs2-detector` 的新版本。
+3. 打包成 `cs2-detector-v<版本>.zip`，內含 `best.onnx`、`best.pt`、`info.json`、`classes.json`、`source.json`。
+
+`best.onnx` 沒有變動時，不會重複註冊，沿用原本的版本。
+
+下載打包檔有兩個地方：
+
+- Jenkins：該次 build 頁面的 **Build Artifacts**
+- MLflow：該模型版本的 Run → Artifacts → `package/`
+
+註冊出來的版本一樣可以交給上面的部署流程，`MODEL_NAME` 填 `cs2-detector`。
+
+Jenkins 設定：再建一個 Multibranch Pipeline，Script Path 填 `ci/cd/Jenkinsfile.staging`，分支篩選只留 `staging`，並接上 GitHub webhook。MLflow 位址設在 Jenkins 的全域環境變數 `MLFLOW_TRACKING_URI`，不寫進 repo。agent 需要安裝 git-lfs。
+
 ## 第一次使用前要準備的東西
 
 **Jenkins**
