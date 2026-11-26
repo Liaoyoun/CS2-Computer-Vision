@@ -8,6 +8,7 @@
 """
 
 import argparse
+import ast
 import hashlib
 import json
 import os
@@ -24,7 +25,7 @@ def build_parser():
     parser.add_argument("--name", default="cs2-detector", help="MLflow 上註冊的模型名稱")
     parser.add_argument("--experiment", default="cs2-staging")
     parser.add_argument("--model-dir", default="best", help="best.onnx、best.pt、info.json 所在處")
-    parser.add_argument("--data-yaml", default="dataset/data.yaml", help="讀取類別名稱用")
+    parser.add_argument("--data-yaml", default="dataset/data.yaml", help="ONNX 沒有類別名稱時才讀")
     parser.add_argument("--val-dir", default="detect/val", help="驗證圖表，上傳到 MLflow 方便檢視")
     parser.add_argument("--out", default="dist", help="打包好的 zip 放在這裡")
     return parser
@@ -62,10 +63,17 @@ def metrics_from_info(info):
     return metrics
 
 
-def read_class_names(data_yaml):
-    import yaml  # MLflow 已經依賴 PyYAML；放在這裡，CI 測試其他函式時不必安裝
+def read_class_names(onnx_model, data_yaml):
+    """優先用 Ultralytics 匯出時寫進 ONNX 的類別名稱；dataset/ 不在版控裡，data.yaml 只當備援。"""
+    metadata = {prop.key: prop.value for prop in onnx_model.metadata_props}
+    if "names" in metadata:
+        names = ast.literal_eval(metadata["names"])
+    elif data_yaml.is_file():
+        import yaml  # MLflow 已經依賴 PyYAML；放在這裡，CI 測試其他函式時不必安裝
 
-    names = yaml.safe_load(data_yaml.read_text(encoding="utf-8"))["names"]
+        names = yaml.safe_load(data_yaml.read_text(encoding="utf-8"))["names"]
+    else:
+        raise SystemExit(f"best.onnx 裡沒有類別名稱，也找不到 {data_yaml}")
     if isinstance(names, list):
         names = dict(enumerate(names))
     return {int(class_id): str(name) for class_id, name in names.items()}
@@ -107,7 +115,8 @@ def main():
 
     info = json.loads((model_dir / "info.json").read_text(encoding="utf-8"))
     metrics = metrics_from_info(info)
-    class_names = read_class_names(Path(args.data_yaml))
+    onnx_model = onnx.load(str(onnx_path))
+    class_names = read_class_names(onnx_model, Path(args.data_yaml))
     onnx_sha = sha256_of(onnx_path)
     git_commit = os.environ.get("GIT_COMMIT", "local")
     branch = os.environ.get("BRANCH_NAME", "local")
@@ -132,7 +141,7 @@ def main():
 
             # 存成單一個 model.onnx（不拆外部權重檔），部署流程下載後直接就能載入。
             model_info = mlflow.onnx.log_model(
-                onnx.load(str(onnx_path)),
+                onnx_model,
                 name="model",
                 registered_model_name=args.name,
                 save_as_external_data=False,
