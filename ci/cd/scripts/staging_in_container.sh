@@ -6,12 +6,14 @@ set -euo pipefail
 trap 'chown -R "$HOST_UID:$HOST_GID" /w' EXIT
 
 echo "== 安裝 git 與 git-lfs"
+export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends git git-lfs ca-certificates > /dev/null
 
 echo "== 下載 Git LFS 模型檔"
 git config --global --add safe.directory /w
-git lfs install --local > /dev/null
+# 不執行 git lfs install：Jenkins checkout 把 core.hooksPath 設成 /dev/null，裝 hook 會失敗；
+# git lfs pull 本身不需要 hook。
 git lfs pull
 
 echo "== 安裝 MLflow"
