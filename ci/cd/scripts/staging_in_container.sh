@@ -3,7 +3,12 @@
 set -euo pipefail
 
 # container 以 root 執行；結束時把工作目錄的檔案交還給 Jenkins 使用者，下次 checkout 才清得掉。
-trap 'chown -R "$HOST_UID:$HOST_GID" /w' EXIT
+# 也移除 .git/config 裡的 LFS filter：agent 本身沒裝 git-lfs，留著的話下次 checkout 會失敗。
+cleanup() {
+    git config --local --remove-section filter.lfs 2> /dev/null || true
+    chown -R "$HOST_UID:$HOST_GID" /w
+}
+trap cleanup EXIT
 
 echo "== 安裝 git 與 git-lfs"
 export DEBIAN_FRONTEND=noninteractive
