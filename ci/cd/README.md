@@ -128,7 +128,7 @@ agent {
 
 註冊出來的版本一樣可以交給上面的部署流程，`MODEL_NAME` 填 `cs2-detector`。
 
-Jenkins 設定：再建一個 Multibranch Pipeline，Script Path 填 `ci/cd/Jenkinsfile.staging`，分支篩選只留 `staging`，並接上 GitHub webhook。MLflow 位址設在 Jenkins 的全域環境變數 `MLFLOW_TRACKING_URI`，不寫進 repo。agent 需要安裝 git-lfs。
+Jenkins 設定：建一個一般 Pipeline job，Pipeline script from SCM，分支 `*/staging`，Script Path 填 `ci/cd/Jenkinsfile.staging`。另外要有兩個 credential：`cs2-mlflow-uri`（Secret text，MLflow 位址）與 `cs2-mlflow-credentials`（MLflow 帳號密碼）。agent 標籤是 `ml-flow-runner`，要能執行 `sudo docker`；Python、git-lfs 都在 container 裡安裝，agent 不必另外裝。GitHub webhook 指向 `<Jenkins 網址>/github-webhook/` 時推送後立即執行；沒設定的話每 5 分鐘輪詢一次。
 
 ## 第一次使用前要準備的東西
 

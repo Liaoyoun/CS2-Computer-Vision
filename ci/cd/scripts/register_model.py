@@ -16,6 +16,7 @@ from pathlib import Path
 
 LFS_POINTER_PREFIX = b"version https://git-lfs"
 RESULT_FILE = Path("register_result.json")
+DESCRIPTION_FILE = Path("register_description.txt")
 
 
 def build_parser():
@@ -160,6 +161,11 @@ def main():
         "metrics": {key: value for key, value in metrics.items() if "/" not in key},
     }
     RESULT_FILE.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    # Jenkins 把這一行當成 build 說明，不必另外裝解析 JSON 的外掛。
+    note = "新註冊" if not existing else "模型未變動，沿用"
+    description = f"{args.name} v{version}（{note}），mAP50 {metrics.get('mAP50', 0):.4f}"
+    DESCRIPTION_FILE.write_text(description, encoding="utf-8")
     print(f"模型版本：{args.name} v{version}")
     print(f"打包檔：{package}")
 

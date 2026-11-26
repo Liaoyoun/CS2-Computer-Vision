@@ -1,57 +1,63 @@
 // staging 流程：推送到 staging 分支時自動執行。
 // 把 repo 裡 best/ 的模型註冊到 MLflow，並打包成 zip，可以從 Jenkins 或 MLflow 下載。
-// Jenkins 設定：Multibranch Pipeline，Script Path 填 ci/cd/Jenkinsfile.staging，由 GitHub webhook 觸發。
-// MLflow 位址不寫在這裡：在 Jenkins 的全域環境變數設定 MLFLOW_TRACKING_URI。
+//
+// Jenkins 設定（一般 Pipeline job）：
+//   - Pipeline script from SCM，分支 */staging，Script Path 填 ci/cd/Jenkinsfile.staging
+//   - Credential「cs2-mlflow-uri」（Secret text）：MLflow 位址，不寫進 repo
+//   - Credential「cs2-mlflow-credentials」（帳號密碼）：登入 MLflow
+//   - agent 標籤 ml-flow-runner：能執行 sudo docker
 pipeline {
-    agent { label 'docker' }   // 需要 Docker 與 git-lfs 的一般 agent，不需要 GPU
+    agent { label 'ml-flow-runner' }
+
+    triggers {
+        githubPush()                // GitHub webhook 送來 push 時立即執行
+        pollSCM('H/5 * * * *')      // 沒設定 webhook 時的備援：每 5 分鐘檢查一次有沒有新 commit
+    }
 
     options {
         timeout(time: 20, unit: 'MINUTES')
-        disableConcurrentBuilds()      // 連續推送時依序註冊，避免同一個模型被註冊兩次
-        skipDefaultCheckout()          // 改用下面帶 Git LFS 的 checkout
+        disableConcurrentBuilds()   // 連續推送時依序註冊，避免同一個模型被註冊兩次
         buildDiscarder(logRotator(numToKeepStr: '20', artifactNumToKeepStr: '10'))
     }
 
     environment {
-        MODEL_NAME    = 'cs2-detector'
-        PIP_CACHE_DIR = "${WORKSPACE}/.pip-cache"
+        MODEL_NAME  = 'cs2-detector'
+        BRANCH_NAME = 'staging'     // 一般 Pipeline job 不會自動帶分支名稱
     }
 
     stages {
-        stage('取得程式碼與模型檔') {
-            when { branch 'staging' }
-            steps {
-                // best/ 的模型檔放在 Git LFS；不拉下來的話拿到的只是文字指標。
-                checkout([
-                    $class: 'GitSCM',
-                    branches: scm.branches,
-                    extensions: scm.extensions + [[$class: 'GitLFSPull']],
-                    userRemoteConfigs: scm.userRemoteConfigs
-                ])
-                script {
-                    if (!env.MLFLOW_TRACKING_URI?.trim()) {
-                        error '沒有設定 MLFLOW_TRACKING_URI：到 Jenkins 的系統設定加上這個全域環境變數'
-                    }
-                }
-            }
-        }
-
         stage('註冊到 MLflow 並打包') {
-            when { branch 'staging' }
-            agent {
-                docker { image 'python:3.12-slim'; reuseNode true }
-            }
             steps {
-                withCredentials([usernamePassword(
-                    credentialsId: 'mlflow-credentials',
-                    usernameVariable: 'MLFLOW_TRACKING_USERNAME',
-                    passwordVariable: 'MLFLOW_TRACKING_PASSWORD'
-                )]) {
+                withCredentials([
+                    string(credentialsId: 'cs2-mlflow-uri', variable: 'MLFLOW_TRACKING_URI'),
+                    usernamePassword(
+                        credentialsId: 'cs2-mlflow-credentials',
+                        usernameVariable: 'MLFLOW_TRACKING_USERNAME',
+                        passwordVariable: 'MLFLOW_TRACKING_PASSWORD'
+                    )
+                ]) {
+                    // 帳密寫進只有自己讀得到的暫存檔交給 docker，不放在指令列上，ps 與 console 都看不到。
                     sh '''
-                        python -m venv .venv
-                        . .venv/bin/activate
-                        pip install -r ci/cd/scripts/requirements-register.txt
-                        python ci/cd/scripts/register_model.py --name "$MODEL_NAME" --out dist
+                        set +x
+                        ENV_FILE="$WORKSPACE@tmp/cs2-staging.env"
+                        mkdir -p "$WORKSPACE@tmp"
+                        trap 'rm -f "$ENV_FILE"' EXIT
+                        umask 077
+                        {
+                            echo "MLFLOW_TRACKING_URI=$MLFLOW_TRACKING_URI"
+                            echo "MLFLOW_TRACKING_USERNAME=$MLFLOW_TRACKING_USERNAME"
+                            echo "MLFLOW_TRACKING_PASSWORD=$MLFLOW_TRACKING_PASSWORD"
+                            echo "GIT_COMMIT=$GIT_COMMIT"
+                            echo "BRANCH_NAME=$BRANCH_NAME"
+                            echo "MODEL_NAME=$MODEL_NAME"
+                            echo "HOST_UID=$(id -u)"
+                            echo "HOST_GID=$(id -g)"
+                        } > "$ENV_FILE"
+
+                        sudo docker run --rm \
+                            --env-file "$ENV_FILE" \
+                            -v "$WORKSPACE":/w -w /w \
+                            python:3.12-slim bash ci/cd/scripts/staging_in_container.sh
                     '''
                 }
             }
@@ -60,14 +66,10 @@ pipeline {
 
     post {
         success {
+            // zip 會出現在這次 build 頁面的「Build Artifacts」，點一下就能下載。
+            archiveArtifacts artifacts: 'dist/*.zip, register_result.json', fingerprint: true
             script {
-                if (env.BRANCH_NAME == 'staging') {
-                    // zip 會出現在這次 build 頁面的「Build Artifacts」，點一下就能下載。
-                    archiveArtifacts artifacts: 'dist/*.zip, register_result.json', fingerprint: true
-                    def result = readJSON file: 'register_result.json'   // 需要 Pipeline Utility Steps 外掛
-                    def note = result.newly_registered ? '新註冊' : '模型未變動，沿用'
-                    currentBuild.description = "${result.model_name} v${result.model_version}（${note}），mAP50 ${result.metrics.mAP50}"
-                }
+                currentBuild.description = readFile('register_description.txt').trim()
             }
         }
     }
