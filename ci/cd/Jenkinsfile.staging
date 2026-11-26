@@ -17,6 +17,7 @@ pipeline {
     options {
         timeout(time: 20, unit: 'MINUTES')
         disableConcurrentBuilds()   // 連續推送時依序註冊，避免同一個模型被註冊兩次
+        skipDefaultCheckout()       // 改由下面的 stage checkout，先清掉殘留的 LFS 設定
         buildDiscarder(logRotator(numToKeepStr: '20', artifactNumToKeepStr: '10'))
     }
 
@@ -26,6 +27,18 @@ pipeline {
     }
 
     stages {
+        stage('取得程式碼') {
+            steps {
+                // agent 本身沒裝 git-lfs；工作目錄的 .git/config 若殘留 LFS filter，checkout 會失敗。
+                // 模型檔在下一個 stage 的 container 裡用 git lfs pull 下載。
+                sh 'if [ -d .git ]; then git config --local --remove-section filter.lfs 2>/dev/null || true; fi'
+                script {
+                    def scmVars = checkout scm
+                    env.GIT_COMMIT = scmVars.GIT_COMMIT
+                }
+            }
+        }
+
         stage('註冊到 MLflow 並打包') {
             steps {
                 withCredentials([
